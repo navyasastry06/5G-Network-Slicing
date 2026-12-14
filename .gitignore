@@ -1,0 +1,23 @@
+# Python
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.streamlit/secrets.toml
+
+# ns-3 installation and build files
+ns-3-dev/
+
+# Generated experiment files (keep actual metric CSVs)
+results/*
+!results/experiment-1/
+!results/baseline-pf/
+results/experiment-1/*
+!results/experiment-1/slice_metrics.csv
+results/baseline-pf/*
+!results/baseline-pf/slice_metrics.csv
+
+# Temporary files
+*.log
+*.tmp
+.DS_Store
