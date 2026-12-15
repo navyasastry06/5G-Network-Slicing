@@ -1,376 +1,489 @@
+"""Streamlit dashboard for 5G Network Slicing simulation analytics and event replay."""
+
+from __future__ import annotations
+
 from pathlib import Path
+import sys
+from typing import Any
 
 import pandas as pd
-import plotly.express as px
-import plotly.graph_objects as go
 import streamlit as st
+import streamlit.components.v1 as components
 
-ROOT = Path(__file__).resolve().parents[1]
-QOS_FILE = ROOT / "results/experiment-1/slice_metrics.csv"
-PF_FILE = ROOT / "results/baseline-pf/slice_metrics.csv"
+DASHBOARD_DIR = Path(__file__).resolve().parent
+if str(DASHBOARD_DIR) not in sys.path:
+    sys.path.insert(0, str(DASHBOARD_DIR))
+
+from event_processor import (  # noqa: E402
+    ExperimentDataset,
+    build_replay_payload,
+    load_experiment_dataset,
+)
+from replay_component import render_replay_html  # noqa: E402
+from theme import DARK_THEME, LIGHT_THEME, SLICE_COLORS, ThemePalette, build_global_css, get_theme  # noqa: E402
+from visualizations import (  # noqa: E402
+    METRIC_LABELS,
+    build_comparison_table,
+    build_radio_summary,
+    build_scheduler_grant_summary,
+    make_comparison_chart,
+    make_radio_resource_chart,
+    make_scheduler_timeline_chart,
+    make_sinr_chart,
+    make_slice_metric_chart,
+    make_tx_rx_chart,
+)
+
+ROOT = DASHBOARD_DIR.parent
+QOS_DIR = ROOT / "results/experiment-1"
+PF_DIR = ROOT / "results/baseline-pf"
+
+PAGES = (
+    "Overview",
+    "Performance",
+    "Scheduler Comparison",
+    "Simulation Replay",
+    "Topology",
+    "Experiments",
+)
 
 st.set_page_config(
-    page_title="5G Network Slicing Analysis",
-    page_icon="📡",
+    page_title="5G Network Slicing Analytics",
     layout="wide",
+    initial_sidebar_state="expanded",
 )
 
-st.markdown("""
-<style>
-.main {background-color: #0b1220;}
-.block-container {padding-top: 1.5rem;}
-.metric-card {
-    background: #172338;
-    border: 1px solid #293b55;
-    padding: 18px;
-    border-radius: 12px;
-}
-.metric-label {color: #a9bbd2; font-size: 14px;}
-.metric-value {color: #ffffff; font-size: 27px; font-weight: 700;}
-.metric-help {color: #91a5bd; font-size: 12px;}
-</style>
-""", unsafe_allow_html=True)
+
+def _dir_signature(directory: Path) -> tuple[tuple[str, int], ...]:
+    files = (
+        "slice_metrics.csv",
+        "packet_events.csv",
+        "scheduler_events.csv",
+        "radio_events.csv",
+        "experiment_metadata.json",
+    )
+    sig: list[tuple[str, int]] = []
+    for name in files:
+        p = directory / name
+        sig.append((name, p.stat().st_mtime_ns if p.exists() else -1))
+    return tuple(sig)
 
 
-@st.cache_data
-def load_csv(path):
-    return pd.read_csv(path)
+@st.cache_data(show_spinner=False)
+def _cached_load(dir_str: str, key: str, label: str, sig: tuple[tuple[str, int], ...]) -> ExperimentDataset:
+    del sig  # Used strictly for cache invalidation when CSVs change on disk.
+    return load_experiment_dataset(Path(dir_str), key, label)
 
 
-def load_experiment(path, name):
-    if not path.exists():
-        st.warning(f"{name} results not found: {path}")
-        return None
-    df = load_csv(path)
-    df["experiment"] = name
-    return df
+@st.cache_data(show_spinner=False)
+def _cached_replay_payload(dir_str: str, key: str, label: str, sig: tuple[tuple[str, int], ...]) -> dict[str, Any]:
+    ds = _cached_load(dir_str, key, label, sig)
+    return build_replay_payload(ds)
 
 
-st.title("📡 Performance Analysis of Network Slicing in 5G")
-st.caption(
-    "ns-3 + 5G-LENA simulation | Logical service groups | "
-    "PF scheduler vs QoS scheduler"
-)
+def _render_kpi_cards(items: list[tuple[str, str, str]]) -> None:
+    cols = st.columns(len(items))
+    for col, (label, value, help_text) in zip(cols, items):
+        with col:
+            st.markdown(
+                f"""<div class="kpi-card">
+                <div class="kpi-label">{label}</div>
+                <div class="kpi-value">{value}</div>
+                <div class="kpi-help">{help_text}</div>
+                </div>""",
+                unsafe_allow_html=True,
+            )
 
-qos = load_experiment(QOS_FILE, "QoS")
-pf = load_experiment(PF_FILE, "PF")
 
-if qos is None:
-    st.error("The QoS experiment CSV is missing. Run the simulation first.")
-    st.stop()
+def _render_overview(dataset: ExperimentDataset, theme: ThemePalette) -> None:
+    df = dataset.aggregate_df
+    if df.empty:
+        st.warning(f"Aggregate metrics file missing: {dataset.directory / 'slice_metrics.csv'}")
+        return
 
-if pf is None:
-    st.info("The PF baseline CSV is missing. Showing the QoS experiment only.")
+    total_rx = int(df["rx_packets"].sum())
+    total_tx = int(df["tx_packets"].sum())
+    mean_tp = float(df["throughput_mbps"].mean())
+    mean_delay = float(df["delay_ms"].mean())
+    mean_jitter = float(df["jitter_ms"].mean())
+    loss_pct = (1.0 - (total_rx / total_tx)) * 100.0 if total_tx > 0 else 0.0
 
-all_data = pd.concat([x for x in [pf, qos] if x is not None],
-                     ignore_index=True)
+    _render_kpi_cards(
+        [
+            ("Mean Flow Throughput", f"{mean_tp:.3f} Mbps", "Mean across the 3 logical service flows"),
+            ("Mean Flow Delay", f"{mean_delay:.3f} ms", "Mean end-to-end FlowMonitor delay"),
+            ("Mean Flow Jitter", f"{mean_jitter:.3f} ms", "Mean FlowMonitor jitter"),
+            ("Overall Packet Loss", f"{loss_pct:.3f}%", f"{total_rx} / {total_tx} packets received"),
+        ]
+    )
 
-slice_order = ["eMBB", "URLLC", "mMTC"]
-all_data["slice"] = pd.Categorical(
-    all_data["slice"], categories=slice_order, ordered=True
-)
-
-st.sidebar.header("Dashboard controls")
-selected_experiment = st.sidebar.selectbox(
-    "Experiment",
-    ["QoS", "PF", "Compare both"] if pf is not None else ["QoS"],
-)
-selected_metric = st.sidebar.selectbox(
-    "Metric",
-    ["throughput_mbps", "delay_ms", "jitter_ms", "packet_loss_percent"],
-    format_func=lambda x: {
-        "throughput_mbps": "Throughput (Mbps)",
-        "delay_ms": "Mean delay (ms)",
-        "jitter_ms": "Jitter (ms)",
-        "packet_loss_percent": "Packet loss (%)",
-    }[x],
-)
-
-if selected_experiment == "QoS":
-    view = qos.copy()
-elif selected_experiment == "PF" and pf is not None:
-    view = pf.copy()
-else:
-    view = all_data.copy()
-
-# KPI summary
-st.subheader("Experiment overview")
-k1, k2, k3, k4 = st.columns(4)
-
-total_rx = int(view["rx_packets"].sum())
-total_tx = int(view["tx_packets"].sum())
-avg_delay = view["delay_ms"].mean()
-avg_throughput = view["throughput_mbps"].mean()
-loss = (1 - total_rx / total_tx) * 100 if total_tx else 0
-
-for col, label, value, help_text in [
-    (k1, "Mean flow throughput", f"{avg_throughput:.3f} Mbps",
-     "Average of the three flow throughputs"),
-    (k2, "Mean flow delay", f"{avg_delay:.3f} ms",
-     "Average of the three flow delays"),
-    (k3, "Packets received", f"{total_rx}/{total_tx}",
-     "Received packets / transmitted packets"),
-    (k4, "Overall packet loss", f"{loss:.3f}%",
-     "Calculated from packet totals"),
-]:
-    with col:
-        st.markdown(
-            f"""<div class="metric-card">
-            <div class="metric-label">{label}</div>
-            <div class="metric-value">{value}</div>
-            <div class="metric-help">{help_text}</div>
-            </div>""",
-            unsafe_allow_html=True,
+    st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
+    c1, c2 = st.columns(2)
+    with c1:
+        st.plotly_chart(
+            make_slice_metric_chart(df, "throughput_mbps", theme, title="Throughput by Service Group (Mbps)"),
+            width="stretch",
+        )
+    with c2:
+        st.plotly_chart(
+            make_slice_metric_chart(df, "delay_ms", theme, title="Mean Delay by Service Group (ms)"),
+            width="stretch",
         )
 
-st.divider()
+    with st.container(border=True):
+        st.markdown('<div class="section-title">Measured Flow Summary</div>', unsafe_allow_html=True)
+        st.dataframe(
+            df[
+                [
+                    "slice",
+                    "source_port",
+                    "destination_port",
+                    "throughput_mbps",
+                    "delay_ms",
+                    "jitter_ms",
+                    "tx_packets",
+                    "rx_packets",
+                    "packet_loss_percent",
+                ]
+            ],
+            width="stretch",
+            hide_index=True,
+        )
 
-# Per-slice charts
-st.subheader("Per-slice performance")
-metric_names = {
-    "throughput_mbps": "Throughput (Mbps)",
-    "delay_ms": "Mean delay (ms)",
-    "jitter_ms": "Jitter (ms)",
-    "packet_loss_percent": "Packet loss (%)",
-}
 
-chart = px.bar(
-    view,
-    x="slice",
-    y=selected_metric,
-    color="experiment" if selected_experiment == "Compare both" else "slice",
-    barmode="group",
-    text_auto=".4f",
-    title=metric_names[selected_metric],
-)
-chart.update_layout(
-    template="plotly_dark",
-    paper_bgcolor="#0b1220",
-    plot_bgcolor="#0b1220",
-    legend_title="Experiment",
-)
-st.plotly_chart(chart, use_container_width=True)
+def _render_performance(dataset: ExperimentDataset, theme: ThemePalette) -> None:
+    df = dataset.aggregate_df
+    if df.empty:
+        st.warning(f"Aggregate metrics file missing: {dataset.directory / 'slice_metrics.csv'}")
+        return
 
-c1, c2 = st.columns(2)
+    c1, c2 = st.columns(2)
+    with c1:
+        st.plotly_chart(
+            make_slice_metric_chart(df, "throughput_mbps", theme, title="Throughput per Traffic Group (Mbps)"),
+            width="stretch",
+        )
+        st.plotly_chart(
+            make_slice_metric_chart(df, "jitter_ms", theme, title="Jitter per Traffic Group (ms)"),
+            width="stretch",
+        )
+    with c2:
+        st.plotly_chart(
+            make_slice_metric_chart(df, "delay_ms", theme, title="Mean Delay per Traffic Group (ms)"),
+            width="stretch",
+        )
+        st.plotly_chart(
+            make_slice_metric_chart(df, "packet_loss_percent", theme, title="Packet Loss per Traffic Group (%)"),
+            width="stretch",
+        )
 
-with c1:
-    delay_chart = px.bar(
-        view, x="slice", y="delay_ms",
-        color="experiment" if selected_experiment == "Compare both" else "slice",
-        barmode="group", title="Mean delay by slice (ms)",
+    st.plotly_chart(make_tx_rx_chart(df, theme), width="stretch")
+
+    with st.container(border=True):
+        st.markdown('<div class="section-title">Event-Derived Packet Latency Summary</div>', unsafe_allow_html=True)
+        slice_sum = dataset.event_metrics.get("slice_summary", {})
+        if slice_sum:
+            rows = []
+            for sl, vals in slice_sum.items():
+                rows.append(
+                    {
+                        "Slice": sl,
+                        "Generated": vals["generated_packets"],
+                        "Received": vals["received_packets"],
+                        "Dropped": vals["dropped_packets"],
+                        "Mean E2E Delay (ms)": round(vals["mean_delay_ms"], 4) if vals["mean_delay_ms"] is not None else "Not captured",
+                        "P95 E2E Delay (ms)": round(vals["p95_delay_ms"], 4) if vals["p95_delay_ms"] is not None else "Not captured",
+                    }
+                )
+            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+        else:
+            st.info("packet_events.csv is not captured for this experiment yet; showing FlowMonitor aggregates above.")
+
+
+def _render_scheduler_comparison(
+    pf_ds: ExperimentDataset,
+    qos_ds: ExperimentDataset,
+    theme: ThemePalette,
+) -> None:
+    st.markdown(
+        '<div class="notice-banner">'
+        "Comparison results come from two separate simulation runs (PF baseline vs. QoS LC scheduler). "
+        "They reflect measured behavior under this scenario rather than guaranteed URLLC SLAs."
+        "</div>",
+        unsafe_allow_html=True,
     )
-    delay_chart.update_layout(template="plotly_dark")
-    st.plotly_chart(delay_chart, use_container_width=True)
 
-with c2:
-    jitter_chart = px.bar(
-        view, x="slice", y="jitter_ms",
-        color="experiment" if selected_experiment == "Compare both" else "slice",
-        barmode="group", title="Jitter by slice (ms)",
-    )
-    jitter_chart.update_layout(template="plotly_dark")
-    st.plotly_chart(jitter_chart, use_container_width=True)
-
-st.divider()
-
-# Scheduler comparison
-st.subheader("PF vs QoS scheduler comparison")
-
-if pf is not None:
-    comparison = pd.concat([pf, qos], ignore_index=True)
-    comparison["slice"] = pd.Categorical(
-        comparison["slice"], categories=slice_order, ordered=True
-    )
+    if pf_ds.aggregate_df.empty or qos_ds.aggregate_df.empty:
+        st.warning("Both PF baseline and QoS slice_metrics.csv files are required for comparison.")
+        return
 
     metric = st.selectbox(
-        "Comparison metric",
-        ["throughput_mbps", "delay_ms", "jitter_ms", "packet_loss_percent"],
-        format_func=lambda x: metric_names[x],
-        key="comparison_metric",
+        "Comparison Metric",
+        list(METRIC_LABELS.keys()),
+        format_func=lambda k: METRIC_LABELS[k],
     )
 
-    comp_chart = px.bar(
-        comparison,
-        x="slice",
-        y=metric,
-        color="experiment",
-        barmode="group",
-        text_auto=".4f",
-        title=f"PF vs QoS — {metric_names[metric]}",
+    c1, c2 = st.columns([1.35, 1.0])
+    with c1:
+        st.plotly_chart(
+            make_comparison_chart(pf_ds.aggregate_df, qos_ds.aggregate_df, metric, theme),
+            width="stretch",
+        )
+    with c2:
+        with st.container(border=True):
+            st.markdown('<div class="section-title">Metric Difference Table</div>', unsafe_allow_html=True)
+            diff_df = build_comparison_table(pf_ds.aggregate_df, qos_ds.aggregate_df, metric)
+            st.dataframe(diff_df, width="stretch", hide_index=True)
+
+    with st.container(border=True):
+        st.markdown('<div class="section-title">Captured MAC Scheduling Telemetry (NrGnbMac::DlScheduling)</div>', unsafe_allow_html=True)
+        col_pf, col_qos = st.columns(2)
+        for col, title, ds in [(col_pf, "PF Baseline", pf_ds), (col_qos, "QoS Scheduler", qos_ds)]:
+            with col:
+                st.markdown(f"**{title}**")
+                summary = build_scheduler_grant_summary(ds)
+                if not summary["available"]:
+                    st.caption("scheduler_events.csv: Not captured")
+                else:
+                    st.caption(
+                        f"Grants: {summary['total_grants']} "
+                        f"(New TX: {summary['new_tx_count']}, Retx: {summary['retx_count']}) | "
+                        f"Mean MCS: {summary['mean_mcs']:.2f}" if summary["mean_mcs"] is not None else "Mean MCS: Not captured"
+                    )
+                    st.dataframe(summary["by_rnti"], width="stretch", hide_index=True)
+                    st.plotly_chart(make_scheduler_timeline_chart(ds, theme), width="stretch")
+
+
+def _render_radio_panel(dataset: ExperimentDataset, theme: ThemePalette) -> None:
+    with st.container(border=True):
+        st.markdown('<div class="section-title">Radio Resource & PHY Telemetry</div>', unsafe_allow_html=True)
+        radio_sum = build_radio_summary(dataset)
+        if not radio_sum["available"]:
+            st.info("radio_events.csv is not captured for this experiment. All PHY/HARQ fields are marked Not captured.")
+            _render_kpi_cards(
+                [
+                    ("PHY RX / Errors", "Not captured", "NrSpectrumPhy::RxPacketTraceUe"),
+                    ("HARQ ACK / NACK", "Not captured", "NrGnbMac::DlHarqFeedback"),
+                    ("Mean DL SINR", "Not captured", "NrUePhy::DlDataSinr"),
+                    ("Mean Assigned RBs", "Not captured", "PRB count per slot"),
+                ]
+            )
+            return
+
+        sinr_str = f"{radio_sum['mean_sinr_db']:.2f} dB" if radio_sum["mean_sinr_db"] is not None else "Not captured"
+        rbs_str = f"{radio_sum['mean_rbs']:.1f}" if radio_sum["mean_rbs"] is not None else "Not captured"
+        mcs_str = f"{radio_sum['mean_mcs']:.1f}" if radio_sum["mean_mcs"] is not None else "Not captured"
+
+        _render_kpi_cards(
+            [
+                ("PHY RX / Errors", f"{radio_sum['phy_rx_count']} / {radio_sum['phy_error_count']}", "RxPacketTraceUe TB outcomes"),
+                ("HARQ ACK / NACK", f"{radio_sum['harq_ack_count']} / {radio_sum['harq_nack_count']}", "DlHarqFeedback"),
+                ("Mean DL SINR", sinr_str, f"Mean MCS: {mcs_str} | BWP: {', '.join(radio_sum['bwps']) or 'Not captured'}"),
+                ("Mean Assigned RBs", rbs_str, "RB count per slot (PRB indices not exposed)"),
+            ]
+        )
+
+        c1, c2 = st.columns(2)
+        with c1:
+            st.plotly_chart(make_radio_resource_chart(dataset, theme), width="stretch")
+        with c2:
+            st.plotly_chart(make_sinr_chart(dataset, theme), width="stretch")
+
+
+def _render_simulation_replay(dataset: ExperimentDataset, theme: ThemePalette) -> None:
+    sig = _dir_signature(dataset.directory)
+    payload = _cached_replay_payload(str(dataset.directory), dataset.experiment_key, dataset.label, sig)
+
+    components.html(
+        render_replay_html(payload, theme),
+        height=920,
+        scrolling=False,
     )
-    comp_chart.update_layout(template="plotly_dark")
-    st.plotly_chart(comp_chart, use_container_width=True)
 
-    st.markdown("**Numerical comparison**")
-    pivot = comparison.pivot(
-        index="slice", columns="experiment", values=metric
-    ).reset_index()
-    st.dataframe(pivot, use_container_width=True, hide_index=True)
-else:
-    st.info("Run the PF baseline experiment to enable scheduler comparison.")
+    with st.expander("Scheduler & Radio Resource Telemetry (Measured Traces)", expanded=False):
+        sched_sum = build_scheduler_grant_summary(dataset)
+        if sched_sum["available"]:
+            st.plotly_chart(make_scheduler_timeline_chart(dataset, theme), width="stretch")
+        else:
+            st.caption("MAC scheduler_events.csv: Not captured for this experiment.")
+        _render_radio_panel(dataset, theme)
 
-st.divider()
 
-# Interactive logical topology
-st.subheader("Logical 5G network topology")
-st.caption(
-    "Conceptual representation of the simulated traffic groups. "
-    "The groups are not independent end-to-end network slices."
-)
+def _render_topology(theme: ThemePalette) -> None:
+    with st.container(border=True):
+        st.markdown('<div class="section-title">Simulated 5G NR RAN Topology</div>', unsafe_allow_html=True)
+        st.caption(
+            "Single-cell 5G-LENA topology configured in simulation/slicing-simulation.cc. "
+            "The three traffic groups represent logical QoS flows mapped to radio bearers on two UEs, "
+            "not independent end-to-end 5G core slices."
+        )
+        svg_html = f"""<!DOCTYPE html>
+<html><body style="margin:0;padding:0;background:transparent;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;">
+<svg viewBox="0 0 960 320" width="100%" height="316" style="background:{theme.bg};border:1px solid {theme.border};border-radius:8px;display:block;">
+  <line x1="170" y1="160" x2="310" y2="160" stroke="{theme.border}" stroke-width="3" />
+  <line x1="600" y1="105" x2="740" y2="66" stroke="{theme.border}" stroke-width="2.5" />
+  <line x1="600" y1="160" x2="740" y2="160" stroke="{theme.border}" stroke-width="2.5" />
+  <line x1="600" y1="215" x2="740" y2="254" stroke="{theme.border}" stroke-width="2.5" />
+  <rect x="30" y="105" width="140" height="110" rx="8" fill="{theme.card}" stroke="{theme.border}" stroke-width="1.5"/>
+  <text x="100" y="148" text-anchor="middle" fill="{theme.text}" font-size="13" font-weight="600">Remote Host</text>
+  <text x="100" y="168" text-anchor="middle" fill="{theme.text_secondary}" font-size="11">3 UDP Clients</text>
+  <text x="100" y="186" text-anchor="middle" fill="{theme.text_secondary}" font-size="10">100 Gb/s S1-U (0 ms)</text>
+  <rect x="310" y="38" width="290" height="244" rx="10" fill="{theme.card}" stroke="{theme.accent}" stroke-width="1.5"/>
+  <text x="455" y="62" text-anchor="middle" fill="{theme.text}" font-size="13" font-weight="600">5G gNB (4 GHz, 10 MHz, Numerology 0)</text>
+  <rect x="328" y="80" width="122" height="184" rx="6" fill="{theme.card_alt}" stroke="{theme.border}"/>
+  <text x="389" y="102" text-anchor="middle" fill="{theme.text_secondary}" font-size="11" font-weight="600">PDCP + RLC UM</text>
+  <text x="389" y="136" text-anchor="middle" fill="{SLICE_COLORS['eMBB']}" font-size="11" font-weight="600">5QI 80 Bearer</text>
+  <text x="389" y="176" text-anchor="middle" fill="{SLICE_COLORS['URLLC']}" font-size="11" font-weight="600">5QI 82 Bearer</text>
+  <text x="389" y="216" text-anchor="middle" fill="{SLICE_COLORS['mMTC']}" font-size="11" font-weight="600">5QI 70 Bearer</text>
+  <rect x="464" y="80" width="118" height="184" rx="6" fill="{theme.card_alt}" stroke="{theme.border}"/>
+  <text x="523" y="102" text-anchor="middle" fill="{theme.text_secondary}" font-size="11" font-weight="600">MAC + PHY</text>
+  <text x="523" y="140" text-anchor="middle" fill="{theme.text}" font-size="11">TdmaPF / LcRR</text>
+  <text x="523" y="160" text-anchor="middle" fill="{theme.text_secondary}" font-size="10">vs</text>
+  <text x="523" y="180" text-anchor="middle" fill="{theme.accent}" font-size="11">TdmaPF / LcQos</text>
+  <text x="523" y="218" text-anchor="middle" fill="{theme.text_secondary}" font-size="10">1 CC / BWP 0</text>
+  <text x="523" y="236" text-anchor="middle" fill="{theme.text_secondary}" font-size="10">43 dBm | NrEesmIrT2</text>
+  <rect x="740" y="34" width="190" height="64" rx="8" fill="{theme.card}" stroke="{SLICE_COLORS['eMBB']}" stroke-width="1.5"/>
+  <text x="754" y="58" fill="{theme.text}" font-size="12.5" font-weight="600">UE 0 — eMBB Flow</text>
+  <text x="754" y="76" fill="{theme.text_secondary}" font-size="11">Port 1234 | 3000 B / 1 ms</text>
+  <rect x="740" y="128" width="190" height="64" rx="8" fill="{theme.card}" stroke="{SLICE_COLORS['URLLC']}" stroke-width="1.5"/>
+  <text x="754" y="152" fill="{theme.text}" font-size="12.5" font-weight="600">UE 1 — URLLC-like Flow</text>
+  <text x="754" y="170" fill="{theme.text_secondary}" font-size="11">Port 1236 | 255 B / 10 ms</text>
+  <rect x="740" y="222" width="190" height="64" rx="8" fill="{theme.card}" stroke="{SLICE_COLORS['mMTC']}" stroke-width="1.5"/>
+  <text x="754" y="246" fill="{theme.text}" font-size="12.5" font-weight="600">UE 1 — mMTC-like Flow</text>
+  <text x="754" y="264" fill="{theme.text_secondary}" font-size="11">Port 1235 | 128 B / 100 ms</text>
+</svg></body></html>"""
+        components.html(svg_html, height=326, scrolling=False)
 
-fig = go.Figure()
+    profiles = pd.DataFrame(
+        [
+            {"Group": "eMBB", "5QI": 80, "QoS Class": "NGBR_LOW_LAT_EMBB", "Port": 1234, "Packet Size (B)": 3000, "Interval (ms)": 1, "Target UE": "UE 0"},
+            {"Group": "URLLC-like", "5QI": 82, "QoS Class": "DGBR_DISCRETE_AUT_SMALL (250 kbps GBR)", "Port": 1236, "Packet Size (B)": 255, "Interval (ms)": 10, "Target UE": "UE 1 (shared RNTI)"},
+            {"Group": "mMTC-like", "5QI": 70, "QoS Class": "NGBR_MC_DATA", "Port": 1235, "Packet Size (B)": 128, "Interval (ms)": 100, "Target UE": "UE 1 (shared RNTI)"},
+        ]
+    )
+    st.dataframe(profiles, width="stretch", hide_index=True)
 
-edges = [
-    ([0, 2], [3, 3]),
-    ([2, 4], [3, 4.5]),
-    ([2, 4], [3, 3]),
-    ([2, 4], [3, 1.5]),
-]
-for xs, ys in edges:
-    fig.add_trace(go.Scatter(
-        x=xs, y=ys, mode="lines",
-        line=dict(color="#7186a6", width=3),
-        hoverinfo="skip", showlegend=False,
-    ))
 
-nodes = [
-    (0, 3, "Remote host", "Traffic source"),
-    (2, 3, "5G gNB", "Radio access node"),
-    (4, 4.5, "eMBB UE", "High-volume data"),
-    (4, 3, "URLLC-like UE", "Delay-sensitive automation traffic"),
-    (4, 1.5, "mMTC-like UE", "Low-rate IoT telemetry"),
-]
-for x, y, name, detail in nodes:
-    fig.add_trace(go.Scatter(
-        x=[x], y=[y], mode="markers+text",
-        marker=dict(size=34, color="#2788d8",
-                    line=dict(color="white", width=1)),
-        text=[name], textposition="bottom center",
-        hovertext=[detail], hoverinfo="text",
-        showlegend=False,
-    ))
+def _render_experiments(dataset: ExperimentDataset) -> None:
+    with st.container(border=True):
+        st.markdown('<div class="section-title">File Availability & Validation</div>', unsafe_allow_html=True)
+        avail_rows = [
+            {"Artifact": "slice_metrics.csv", "Status": "Available" if dataset.availability.get("slice_metrics") else "Missing"},
+            {"Artifact": "packet_events.csv", "Status": "Available" if dataset.availability.get("packet_events") else "Not captured"},
+            {"Artifact": "scheduler_events.csv", "Status": "Available" if dataset.availability.get("scheduler_events") else "Not captured"},
+            {"Artifact": "radio_events.csv", "Status": "Available" if dataset.availability.get("radio_events") else "Not captured"},
+            {"Artifact": "experiment_metadata.json", "Status": "Available" if dataset.availability.get("metadata") else "Not captured"},
+        ]
+        c1, c2 = st.columns([1, 1.4])
+        with c1:
+            st.dataframe(pd.DataFrame(avail_rows), width="stretch", hide_index=True)
+        with c2:
+            if dataset.metadata:
+                st.json(dataset.metadata)
+            else:
+                st.info("experiment_metadata.json is not captured for this run yet.")
 
-fig.update_layout(
-    template="plotly_dark",
-    height=420,
-    xaxis=dict(visible=False, range=[-0.8, 5.3]),
-    yaxis=dict(visible=False, range=[0.5, 5.3]),
-    margin=dict(l=10, r=10, t=20, b=30),
-    paper_bgcolor="#0b1220",
-    plot_bgcolor="#0b1220",
-)
-st.plotly_chart(fig, use_container_width=True)
+    with st.container(border=True):
+        st.markdown('<div class="section-title">Data Validation Diagnostics</div>', unsafe_allow_html=True)
+        if dataset.warnings:
+            warn_df = pd.DataFrame(
+                [
+                    {"Severity": w.severity.upper(), "Code": w.code, "Source": w.source_file, "Count": w.count, "Message": w.message}
+                    for w in dataset.warnings
+                ]
+            )
+            st.dataframe(warn_df, width="stretch", hide_index=True)
+        else:
+            st.success("No validation warnings.")
 
-# Animated illustrative traffic packets
-st.subheader("Traffic-flow animation")
-st.caption(
-    "Illustrative packet movement from the remote host through the gNB "
-    "toward the three service groups. This is not a live packet trace."
-)
+    if not dataset.timeline_df.empty:
+        with st.container(border=True):
+            st.markdown('<div class="section-title">Paginated Event Log Preview</div>', unsafe_allow_html=True)
+            page_size = 50
+            total_rows = len(dataset.timeline_df)
+            max_page = max(1, (total_rows + page_size - 1) // page_size)
+            page_num = st.number_input("Page", min_value=1, max_value=max_page, value=1, step=1)
+            start = (page_num - 1) * page_size
+            st.caption(f"Showing rows {start + 1}–{min(total_rows, start + page_size)} of {total_rows}")
+            st.dataframe(dataset.timeline_df.iloc[start : start + page_size], width="stretch", hide_index=True)
 
-packet_positions = [
-    (0, 3), (0.5, 3), (1, 3), (1.5, 3), (2, 3),
-    (2.5, 3.5), (3, 4), (3.5, 4.5), (4, 4.5),
-]
-fig_anim = go.Figure()
+    with st.container(border=True):
+        st.markdown('<div class="section-title">Export & Downloads</div>', unsafe_allow_html=True)
+        dl_cols = st.columns(4)
+        file_specs = [
+            ("slice_metrics.csv", "text/csv"),
+            ("packet_events.csv", "text/csv"),
+            ("scheduler_events.csv", "text/csv"),
+            ("radio_events.csv", "text/csv"),
+        ]
+        for col, (fname, mime) in zip(dl_cols, file_specs):
+            fpath = dataset.directory / fname
+            with col:
+                if fpath.exists():
+                    st.download_button(
+                        f"Download {fname}",
+                        data=fpath.read_bytes(),
+                        file_name=f"{dataset.experiment_key}_{fname}",
+                        mime=mime,
+                        width="stretch",
+                    )
+                else:
+                    st.button(f"{fname} (unavailable)", disabled=True, width="stretch")
 
-# Background paths
-for xs, ys in [
-    ([0, 2, 4], [3, 3, 4.5]),
-    ([0, 2, 4], [3, 3, 3]),
-    ([0, 2, 4], [3, 3, 1.5]),
-]:
-    fig_anim.add_trace(go.Scatter(
-        x=xs, y=ys, mode="lines",
-        line=dict(color="#526783", width=3),
-        hoverinfo="skip", showlegend=False,
-    ))
 
-fig_anim.add_trace(go.Scatter(
-    x=[0], y=[3], mode="markers",
-    marker=dict(size=18, color="#f4c542"),
-    name="Illustrative packet",
-))
+def main() -> None:
+    if "theme_mode" not in st.session_state:
+        st.session_state["theme_mode"] = "light"
 
-frames = []
-for i, (x, y) in enumerate(packet_positions):
-    frames.append(go.Frame(
-        data=[go.Scatter(
-            x=[x], y=[y], mode="markers",
-            marker=dict(size=18, color="#f4c542"),
-        )],
-        name=str(i),
-    ))
+    with st.sidebar:
+        st.markdown("### 5G Slicing Analytics")
+        nav_page = st.radio("Navigation", PAGES, label_visibility="collapsed")
+        st.divider()
+        st.caption("ns-3.49 + 5G-LENA v5.3")
+        st.caption("RAN-level QoS flow analysis")
 
-fig_anim.frames = frames
-fig_anim.update_layout(
-    template="plotly_dark",
-    height=300,
-    xaxis=dict(visible=False, range=[-0.3, 4.5]),
-    yaxis=dict(visible=False, range=[1, 5]),
-    paper_bgcolor="#0b1220",
-    plot_bgcolor="#0b1220",
-    updatemenus=[dict(
-        type="buttons",
-        showactive=False,
-        buttons=[
-            dict(
-                label="▶ Play",
-                method="animate",
-                args=[None, {
-                    "frame": {"duration": 450, "redraw": True},
-                    "fromcurrent": True,
-                    "transition": {"duration": 200},
-                }],
-            ),
-            dict(
-                label="❚❚ Pause",
-                method="animate",
-                args=[[None], {
-                    "frame": {"duration": 0, "redraw": False},
-                    "mode": "immediate",
-                    "transition": {"duration": 0},
-                }],
-            ),
-        ],
-    )],
-)
-st.plotly_chart(fig_anim, use_container_width=True)
+    # Top bar controls: Project title | Experiment selector | Light/Dark toggle
+    tb1, tb2, tb3 = st.columns([2.2, 1.2, 0.8])
+    with tb1:
+        st.markdown(
+            '<div style="padding-top:4px;"><div class="topbar-title">Performance Analysis of Network Slicing in 5G</div>'
+            '<div class="topbar-sub">ns-3.49 + 5G-LENA v5.3 | Individual simulation runs (PF baseline vs. QoS scheduler)</div></div>',
+            unsafe_allow_html=True,
+        )
+    with tb2:
+        selected_exp = st.selectbox(
+            "Experiment",
+            ["QoS (experiment-1)", "PF Baseline (baseline-pf)"],
+            label_visibility="collapsed",
+        )
+    with tb3:
+        dark_on = st.toggle(
+            "Dark mode",
+            value=(st.session_state["theme_mode"] == "dark"),
+            key="theme_toggle_widget",
+        )
+        st.session_state["theme_mode"] = "dark" if dark_on else "light"
 
-st.divider()
+    theme = get_theme(st.session_state["theme_mode"])
+    st.markdown(build_global_css(theme), unsafe_allow_html=True)
 
-st.subheader("Simulation data")
-st.dataframe(
-    view[
-        ["slice", "throughput_mbps", "delay_ms", "jitter_ms",
-         "tx_packets", "rx_packets", "packet_loss_percent"]
-    ],
-    use_container_width=True,
-    hide_index=True,
-)
+    qos_ds = _cached_load(str(QOS_DIR), "experiment-1", "QoS (experiment-1)", _dir_signature(QOS_DIR))
+    pf_ds = _cached_load(str(PF_DIR), "baseline-pf", "PF Baseline (baseline-pf)", _dir_signature(PF_DIR))
+    active_ds = qos_ds if selected_exp.startswith("QoS") else pf_ds
 
-st.download_button(
-    "Download displayed data as CSV",
-    data=view.to_csv(index=False).encode("utf-8"),
-    file_name="5g_slicing_metrics.csv",
-    mime="text/csv",
-)
+    if nav_page == "Overview":
+        _render_overview(active_ds, theme)
+    elif nav_page == "Performance":
+        _render_performance(active_ds, theme)
+    elif nav_page == "Scheduler Comparison":
+        _render_scheduler_comparison(pf_ds, qos_ds, theme)
+    elif nav_page == "Simulation Replay":
+        _render_simulation_replay(active_ds, theme)
+    elif nav_page == "Topology":
+        _render_topology(theme)
+    elif nav_page == "Experiments":
+        _render_experiments(active_ds)
 
-with st.expander("Methodology and interpretation"):
-    st.markdown("""
-    - **eMBB:** high-volume data traffic, represented by the 5QI 80 flow.
-    - **URLLC-like:** small, delay-sensitive automation traffic, represented
-      by the 5QI 82 flow.
-    - **mMTC-like:** low-rate periodic telemetry, represented by a 5QI 70
-      non-GBR data flow. This is an approximation, not a standardized
-      mMTC slice profile.
-    - **PF:** Proportional Fair scheduler baseline.
-    - **QoS:** QoS-aware scheduler configuration used in the experiment.
 
-    These results represent RAN-level traffic and scheduling behavior in
-    ns-3/5G-LENA. They do not demonstrate complete end-to-end 5G slicing,
-    hard isolation, or guaranteed URLLC service-level performance.
-
-    The displayed results are from individual simulation runs. Multiple
-    seeds and repeated runs would be needed for statistical conclusions.
-    """)
+if __name__ == "__main__":
+    main()
