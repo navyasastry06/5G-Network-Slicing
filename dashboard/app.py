@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from html import escape
+import json
 from pathlib import Path
 import sys
 from typing import Any
@@ -83,6 +85,90 @@ def _cached_replay_payload(dir_str: str, key: str, label: str, sig: tuple[tuple[
     return build_replay_payload(ds)
 
 
+def _format_cell(val: Any) -> str:
+    if val is None or (isinstance(val, float) and pd.isna(val)):
+        return "—"
+    if isinstance(val, bool):
+        return "true" if val else "false"
+    if isinstance(val, int):
+        return str(val)
+    if isinstance(val, float):
+        if val.is_integer():
+            return str(int(val))
+        return f"{val:.4f}".rstrip("0").rstrip(".")
+    return str(val)
+
+
+def _render_table(df: pd.DataFrame, *, max_height_px: int | None = None) -> None:
+    """Render a theme-native HTML table so Light and Dark modes stay perfectly readable."""
+    if df.empty:
+        st.markdown('<div class="data-table-empty">No rows to display.</div>', unsafe_allow_html=True)
+        return
+
+    numeric_cols = {
+        col for col in df.columns if pd.api.types.is_numeric_dtype(df[col]) and not pd.api.types.is_bool_dtype(df[col])
+    }
+    header_cells = "".join(
+        f'<th class="{"num" if col in numeric_cols else ""}">{escape(str(col))}</th>' for col in df.columns
+    )
+    body_rows: list[str] = []
+    for row in df.itertuples(index=False, name=None):
+        tds = "".join(
+            f'<td class="{"num" if col in numeric_cols else ""}">{escape(_format_cell(val))}</td>'
+            for col, val in zip(df.columns, row)
+        )
+        body_rows.append(f"<tr>{tds}</tr>")
+
+    style_attr = f' style="max-height:{max_height_px}px;"' if max_height_px is not None else ""
+    table_html = (
+        f'<div class="data-table-wrap"{style_attr}>'
+        f'<table class="data-table"><thead><tr>{header_cells}</tr></thead>'
+        f"<tbody>{''.join(body_rows)}</tbody></table></div>"
+    )
+    st.markdown(table_html, unsafe_allow_html=True)
+
+
+def _render_json_node(value: Any, indent: int = 0) -> str:
+    pad = "  " * indent
+    next_pad = "  " * (indent + 1)
+    if value is None:
+        return '<span class="json-null">null</span>'
+    if isinstance(value, bool):
+        return f'<span class="json-bool">{"true" if value else "false"}</span>'
+    if isinstance(value, (int, float)):
+        return f'<span class="json-num">{escape(json.dumps(value))}</span>'
+    if isinstance(value, str):
+        return f'<span class="json-str">{escape(json.dumps(value))}</span>'
+    if isinstance(value, dict):
+        if not value:
+            return '<span class="json-punct">{}</span>'
+        items = [
+            f'{next_pad}<span class="json-key">{escape(json.dumps(str(k)))}</span>'
+            f'<span class="json-punct">: </span>{_render_json_node(v, indent + 1)}'
+            for k, v in value.items()
+        ]
+        return (
+            '<span class="json-punct">{</span>\n'
+            + '<span class="json-punct">,</span>\n'.join(items)
+            + f'\n{pad}<span class="json-punct">}}</span>'
+        )
+    if isinstance(value, list):
+        if not value:
+            return '<span class="json-punct">[]</span>'
+        items = [f"{next_pad}{_render_json_node(item, indent + 1)}" for item in value]
+        return (
+            '<span class="json-punct">[</span>\n'
+            + '<span class="json-punct">,</span>\n'.join(items)
+            + f'\n{pad}<span class="json-punct">]</span>'
+        )
+    return f'<span class="json-str">{escape(json.dumps(str(value)))}</span>'
+
+
+def _render_json(data: Any) -> None:
+    """Render syntax-highlighted JSON matching the active Light or Dark theme."""
+    st.markdown(f'<pre class="json-viewer">{_render_json_node(data)}</pre>', unsafe_allow_html=True)
+
+
 def _render_kpi_cards(items: list[tuple[str, str, str]]) -> None:
     cols = st.columns(len(items))
     for col, (label, value, help_text) in zip(cols, items):
@@ -127,14 +213,14 @@ def _render_overview(dataset: ExperimentDataset, theme: ThemePalette) -> None:
             width="stretch",
         )
     with c2:
-        st.plotly_chart(
-            make_slice_metric_chart(df, "delay_ms", theme, title="Mean Delay by Service Group (ms)"),
-            width="stretch",
-        )
+        with st.expander("Experiment Metadata (JSON)", expanded=False):
+                if dataset.metadata:
+                    _render_json(dataset.metadata)
+                else:
+                    st.info("experiment_metadata.json is not captured for this run yet.")
 
-    with st.container(border=True):
-        st.markdown('<div class="section-title">Measured Flow Summary</div>', unsafe_allow_html=True)
-        st.dataframe(
+    with st.expander("Measured Flow Summary", expanded=False):
+        _render_table(
             df[
                 [
                     "slice",
@@ -147,9 +233,7 @@ def _render_overview(dataset: ExperimentDataset, theme: ThemePalette) -> None:
                     "rx_packets",
                     "packet_loss_percent",
                 ]
-            ],
-            width="stretch",
-            hide_index=True,
+            ]
         )
 
 
@@ -181,8 +265,7 @@ def _render_performance(dataset: ExperimentDataset, theme: ThemePalette) -> None
 
     st.plotly_chart(make_tx_rx_chart(df, theme), width="stretch")
 
-    with st.container(border=True):
-        st.markdown('<div class="section-title">Event-Derived Packet Latency Summary</div>', unsafe_allow_html=True)
+    with st.expander("Event-Derived Packet Latency Summary", expanded=False):
         slice_sum = dataset.event_metrics.get("slice_summary", {})
         if slice_sum:
             rows = []
@@ -197,7 +280,7 @@ def _render_performance(dataset: ExperimentDataset, theme: ThemePalette) -> None
                         "P95 E2E Delay (ms)": round(vals["p95_delay_ms"], 4) if vals["p95_delay_ms"] is not None else "Not captured",
                     }
                 )
-            st.dataframe(pd.DataFrame(rows), width="stretch", hide_index=True)
+            _render_table(pd.DataFrame(rows))
         else:
             st.info("packet_events.csv is not captured for this experiment yet; showing FlowMonitor aggregates above.")
 
@@ -235,10 +318,9 @@ def _render_scheduler_comparison(
         with st.container(border=True):
             st.markdown('<div class="section-title">Metric Difference Table</div>', unsafe_allow_html=True)
             diff_df = build_comparison_table(pf_ds.aggregate_df, qos_ds.aggregate_df, metric)
-            st.dataframe(diff_df, width="stretch", hide_index=True)
+            _render_table(diff_df)
 
-    with st.container(border=True):
-        st.markdown('<div class="section-title">Captured MAC Scheduling Telemetry (NrGnbMac::DlScheduling)</div>', unsafe_allow_html=True)
+    with st.expander("Captured MAC Scheduling Telemetry", expanded=False):
         col_pf, col_qos = st.columns(2)
         for col, title, ds in [(col_pf, "PF Baseline", pf_ds), (col_qos, "QoS Scheduler", qos_ds)]:
             with col:
@@ -252,7 +334,7 @@ def _render_scheduler_comparison(
                         f"(New TX: {summary['new_tx_count']}, Retx: {summary['retx_count']}) | "
                         f"Mean MCS: {summary['mean_mcs']:.2f}" if summary["mean_mcs"] is not None else "Mean MCS: Not captured"
                     )
-                    st.dataframe(summary["by_rnti"], width="stretch", hide_index=True)
+                    _render_table(summary["by_rnti"])
                     st.plotly_chart(make_scheduler_timeline_chart(ds, theme), width="stretch")
 
 
@@ -363,7 +445,7 @@ def _render_topology(theme: ThemePalette) -> None:
             {"Group": "mMTC-like", "5QI": 70, "QoS Class": "NGBR_MC_DATA", "Port": 1235, "Packet Size (B)": 128, "Interval (ms)": 100, "Target UE": "UE 1 (shared RNTI)"},
         ]
     )
-    st.dataframe(profiles, width="stretch", hide_index=True)
+    _render_table(profiles)
 
 
 def _render_experiments(dataset: ExperimentDataset) -> None:
@@ -378,10 +460,10 @@ def _render_experiments(dataset: ExperimentDataset) -> None:
         ]
         c1, c2 = st.columns([1, 1.4])
         with c1:
-            st.dataframe(pd.DataFrame(avail_rows), width="stretch", hide_index=True)
+            _render_table(pd.DataFrame(avail_rows))
         with c2:
             if dataset.metadata:
-                st.json(dataset.metadata)
+                _render_json(dataset.metadata)
             else:
                 st.info("experiment_metadata.json is not captured for this run yet.")
 
@@ -394,20 +476,19 @@ def _render_experiments(dataset: ExperimentDataset) -> None:
                     for w in dataset.warnings
                 ]
             )
-            st.dataframe(warn_df, width="stretch", hide_index=True)
+            _render_table(warn_df)
         else:
             st.success("No validation warnings.")
 
-    if not dataset.timeline_df.empty:
-        with st.container(border=True):
-            st.markdown('<div class="section-title">Paginated Event Log Preview</div>', unsafe_allow_html=True)
-            page_size = 50
-            total_rows = len(dataset.timeline_df)
-            max_page = max(1, (total_rows + page_size - 1) // page_size)
-            page_num = st.number_input("Page", min_value=1, max_value=max_page, value=1, step=1)
-            start = (page_num - 1) * page_size
-            st.caption(f"Showing rows {start + 1}–{min(total_rows, start + page_size)} of {total_rows}")
-            st.dataframe(dataset.timeline_df.iloc[start : start + page_size], width="stretch", hide_index=True)
+        if not dataset.timeline_df.empty:
+            with st.expander("Paginated Event Log Preview", expanded=False):
+                page_size = 50
+                total_rows = len(dataset.timeline_df)
+                max_page = max(1, (total_rows + page_size - 1) // page_size)
+                page_num = st.number_input("Page", min_value=1, max_value=max_page, value=1, step=1)
+                start = (page_num - 1) * page_size
+                st.caption(f"Showing rows {start + 1}–{min(total_rows, start + page_size)} of {total_rows}")
+                _render_table(dataset.timeline_df.iloc[start : start + page_size], max_height_px=440)
 
     with st.container(border=True):
         st.markdown('<div class="section-title">Export & Downloads</div>', unsafe_allow_html=True)
