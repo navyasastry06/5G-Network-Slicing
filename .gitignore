@@ -1,23 +1,61 @@
-# Python
+# Python environments
 venv/
+.venv/
+env/
+
+# Python generated files
 __pycache__/
 *.py[cod]
 .pytest_cache/
+.mypy_cache/
+.ruff_cache/
+
+# Streamlit secrets
 .streamlit/secrets.toml
+
+# Editors and operating systems
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
 
 # ns-3 installation and build files
 ns-3-dev/
 
-# Generated experiment files (keep actual metric CSVs)
+# Generated experiment results
 results/*
+
+# Keep original QoS experiment
 !results/experiment-1/
-!results/baseline-pf/
 results/experiment-1/*
 !results/experiment-1/slice_metrics.csv
+!results/experiment-1/packet_events.csv
+!results/experiment-1/scheduler_events.csv
+!results/experiment-1/radio_events.csv
+!results/experiment-1/experiment_metadata.json
+
+# Keep PF baseline experiment
+!results/baseline-pf/
 results/baseline-pf/*
 !results/baseline-pf/slice_metrics.csv
+!results/baseline-pf/packet_events.csv
+!results/baseline-pf/scheduler_events.csv
+!results/baseline-pf/radio_events.csv
+!results/baseline-pf/experiment_metadata.json
 
-# Temporary files
+# Keep selected load-test experiments
+!results/repeated/
+results/repeated/*
+!results/repeated/load-test-100/
+!results/repeated/load-test-1000/
+
+!results/repeated/load-test-100/**
+!results/repeated/load-test-1000/**
+
+# Temporary and backup files
 *.log
 *.tmp
-.DS_Store
+*.backup
+*.bak
+*.pre-congestion
+*~

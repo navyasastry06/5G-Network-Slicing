@@ -448,12 +448,13 @@ def _packet_correlation_key(row: pd.Series) -> str | None:
     seq_num = _safe_str(row.get("seq_num")) if "seq_num" in row.index else ""
     packet_id = _safe_str(row.get("packet_id"))
 
-    if flow_id and seq_num:
-        return f"flow:{flow_id}:seq:{seq_num}"
     if flow_id and packet_id:
         return f"flow:{flow_id}:uid:{packet_id}"
     if packet_id:
         return f"uid:{packet_id}"
+    if flow_id and seq_num:
+        return f"flow:{flow_id}:seq:{seq_num}"
+
     return None
 
 
@@ -469,28 +470,39 @@ def _build_packet_lifecycles(
     has_bearer_events = bool(packet_df["layer"].isin(["PDCP", "RLC"]).any())
     has_sched_events = not scheduler_df.empty
 
-    # First index (flow_id, packet_id) -> flow:seq key so UID-only drops/fragments merge cleanly.
-    uid_to_seq_key: dict[tuple[str, str], str] = {}
-    bare_uid_to_seq_key: dict[str, str] = {}
+    # Packet UID is primary. Use sequence fallback only when unique within a flow.
+    seq_uid_candidates: dict[tuple[str, str], set[str]] = {}
     for _, row in packet_df.iterrows():
-        flow_id = _safe_str(row.get("flow_id"))
-        seq_num = _safe_str(row.get("seq_num")) if "seq_num" in row.index else ""
-        packet_id = _safe_str(row.get("packet_id"))
-        if flow_id and seq_num and packet_id:
-            seq_key = f"flow:{flow_id}:seq:{seq_num}"
-            uid_to_seq_key.setdefault((flow_id, packet_id), seq_key)
-            bare_uid_to_seq_key.setdefault(packet_id, seq_key)
+        if _safe_str(row.get("event_type")) != "PACKET_GENERATED":
+            continue
+        flow = _safe_str(row.get("flow_id"))
+        seq = _safe_str(row.get("seq_num"))
+        uid = _safe_str(row.get("packet_id"))
+        if flow and seq and uid:
+            seq_uid_candidates.setdefault((flow, seq), set()).add(uid)
+
+    unique_seq_to_uid = {
+        key: next(iter(uids))
+        for key, uids in seq_uid_candidates.items()
+        if len(uids) == 1
+    }
 
     grouped: dict[str, list[dict[str, Any]]] = {}
     for _, row in packet_df.iterrows():
         key = _packet_correlation_key(row)
         if key is None:
             continue
-        flow_id_s = _safe_str(row.get("flow_id"))
-        seq_s = _safe_str(row.get("seq_num")) if "seq_num" in row.index else ""
-        pid_s = _safe_str(row.get("packet_id"))
-        if not seq_s and pid_s:
-            key = uid_to_seq_key.get((flow_id_s, pid_s)) or bare_uid_to_seq_key.get(pid_s) or key
+
+        flow = _safe_str(row.get("flow_id"))
+        seq = _safe_str(row.get("seq_num"))
+        packet_id = _safe_str(row.get("packet_id"))
+        matched_uid = unique_seq_to_uid.get((flow, seq))
+
+        # A different UID may represent the same packet after reassembly.
+        # Only merge it when this flow/sequence identifies one generated UID.
+        if matched_uid and packet_id != matched_uid:
+            key = f"flow:{flow}:uid:{matched_uid}"
+
         grouped.setdefault(key, []).append(
             {
                 "timestamp_ns": int(row["timestamp_ns"]),

@@ -1430,7 +1430,7 @@ main(int argc, char* argv[])
     bool enableQoSLcScheduler = false;
 
     uint8_t priorityTrafficScenario = 0; // default is saturation
-
+    uint32_t embbRatePps = 1000;
     uint16_t mcsTable = 2;
 
     bool enablePdcpDiscarding = false;
@@ -1460,6 +1460,9 @@ main(int argc, char* argv[])
                  "The traffic scenario for the case of priority. Can be 0: saturation"
                  "or 1: medium-load",
                  priorityTrafficScenario);
+    cmd.AddValue("embbRatePps",
+             "eMBB packet generation rate in packets per second",
+             embbRatePps);
     cmd.AddValue("simTime", "Simulation time", simTime);
     cmd.AddValue("numerology", "The numerology to be used", numerology);
     cmd.AddValue("centralFrequency", "The system frequency to be used", centralFrequency);
@@ -1545,8 +1548,8 @@ main(int argc, char* argv[])
 
     uint32_t udpPacketSize1;
     uint32_t udpPacketSize2;
-    uint32_t lambda1 = 1000;
-    uint32_t lambda2 = 1000;
+    uint32_t lambda1 = embbRatePps;
+uint32_t lambda2 = 1000;
 
     if (priorityTrafficScenario == 0) // saturation
     {
@@ -1580,10 +1583,10 @@ main(int argc, char* argv[])
     }
 
     if (priorityTrafficScenario == 1)
-    {
-        lambda1 = 1000 / ue1flowContainer.GetN();
-        lambda2 = 1000 / ue2flowsContainer.GetN();
-    }
+{
+    lambda1 = embbRatePps / ue1flowContainer.GetN();
+    lambda2 = 1000 / ue2flowsContainer.GetN();
+}
 
     // setup the nr simulation
     Ptr<NrPointToPointEpcHelper> nrEpcHelper = CreateObject<NrPointToPointEpcHelper>();

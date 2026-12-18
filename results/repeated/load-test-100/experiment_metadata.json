@@ -1,0 +1,65 @@
+{
+  "experiment_id": "load-test-100",
+  "scheduler_type": "PF",
+  "mac_duplex_mode": "Tdma",
+  "qos_lc_scheduler_enabled": false,
+  "qos_configuration": "NrMacSchedulerLcRR",
+  "simulation_duration_s": 1.000000,
+  "app_start_time_s": 0.400000,
+  "ns3_version": "3.49",
+  "fiveg_lena_version": "5.3",
+  "numerology": 0,
+  "central_frequency_hz": 4000000000.0,
+  "bandwidth_hz": 10000000.0,
+  "tx_power_dbm": 43.00,
+  "rng_seed": 1,
+  "rng_run": 1,
+  "traffic_profiles": [
+    {
+      "flow_id": 1,
+      "slice": "eMBB",
+      "five_qi": 80,
+      "source_node": 6,
+      "destination_node": 1,
+      "destination_port": 1234,
+      "packet_size_bytes": 3000,
+      "interval_ms": 10.000
+    },
+    {
+      "flow_id": 2,
+      "slice": "mMTC",
+      "five_qi": 70,
+      "source_node": 6,
+      "destination_node": 2,
+      "destination_port": 1235,
+      "packet_size_bytes": 128,
+      "interval_ms": 100.000
+    },
+    {
+      "flow_id": 3,
+      "slice": "URLLC",
+      "five_qi": 82,
+      "source_node": 6,
+      "destination_node": 2,
+      "destination_port": 1236,
+      "packet_size_bytes": 255,
+      "interval_ms": 10.000
+    }
+  ],
+  "rnti_bearer_mappings": [
+    {"rnti": 1, "lcid": 3, "ue_node_id": 1, "flow_id": 0, "slice": "DefaultBearer", "five_qi": 9},
+    {"rnti": 1, "lcid": 5, "ue_node_id": 1, "flow_id": 1, "slice": "eMBB", "five_qi": 80},
+    {"rnti": 2, "lcid": 3, "ue_node_id": 2, "flow_id": 0, "slice": "DefaultBearer", "five_qi": 9},
+    {"rnti": 2, "lcid": 5, "ue_node_id": 2, "flow_id": 2, "slice": "mMTC", "five_qi": 70},
+    {"rnti": 2, "lcid": 6, "ue_node_id": 2, "flow_id": 3, "slice": "URLLC", "five_qi": 82}
+  ],
+  "output_files": {
+    "aggregate_metrics": "slice_metrics.csv",
+    "packet_events": "packet_events.csv",
+    "scheduler_events": "scheduler_events.csv",
+    "radio_events": "radio_events.csv"
+  },
+  "packet_events_emitted": 1332,
+  "scheduler_events_emitted": 189,
+  "radio_events_emitted": 719
+}

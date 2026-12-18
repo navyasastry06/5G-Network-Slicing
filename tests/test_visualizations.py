@@ -56,9 +56,10 @@ class VisualizationTests(unittest.TestCase):
         self.assertEqual(len(txrx.data), 2)
 
     def test_unavailable_scheduler_and_radio_return_false(self) -> None:
-        qos = load_experiment_dataset(ROOT / "results/experiment-1", "qos", "QoS")
-        self.assertFalse(build_scheduler_grant_summary(qos)["available"])
-        self.assertFalse(build_radio_summary(qos)["available"])
+        with tempfile.TemporaryDirectory() as tmp:
+            qos = load_experiment_dataset(Path(tmp), "qos", "QoS")
+            self.assertFalse(build_scheduler_grant_summary(qos)["available"])
+            self.assertFalse(build_radio_summary(qos)["available"])
 
     def test_scheduler_and_radio_summaries_with_captured_events(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

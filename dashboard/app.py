@@ -37,6 +37,8 @@ from visualizations import (  # noqa: E402
 ROOT = DASHBOARD_DIR.parent
 QOS_DIR = ROOT / "results/experiment-1"
 PF_DIR = ROOT / "results/baseline-pf"
+LOAD_100_DIR = ROOT / "results/repeated/load-test-100"
+LOAD_1000_DIR = ROOT / "results/repeated/load-test-1000"
 
 PAGES = (
     "Overview",
@@ -451,9 +453,15 @@ def main() -> None:
             unsafe_allow_html=True,
         )
     with tb2:
+        experiment_options = [
+            "QoS (experiment-1)",
+            "PF Baseline (baseline-pf)",
+            "Low eMBB Load (100 pps)",
+            "High eMBB Load (1000 pps)",
+        ]
         selected_exp = st.selectbox(
             "Experiment",
-            ["QoS (experiment-1)", "PF Baseline (baseline-pf)"],
+            experiment_options,
             label_visibility="collapsed",
         )
     with tb3:
@@ -469,7 +477,16 @@ def main() -> None:
 
     qos_ds = _cached_load(str(QOS_DIR), "experiment-1", "QoS (experiment-1)", _dir_signature(QOS_DIR))
     pf_ds = _cached_load(str(PF_DIR), "baseline-pf", "PF Baseline (baseline-pf)", _dir_signature(PF_DIR))
-    active_ds = qos_ds if selected_exp.startswith("QoS") else pf_ds
+    load_100_ds = _cached_load(str(LOAD_100_DIR), "load-test-100", "Low eMBB Load (100 pps)", _dir_signature(LOAD_100_DIR))
+    load_1000_ds = _cached_load(str(LOAD_1000_DIR), "load-test-1000", "High eMBB Load (1000 pps)", _dir_signature(LOAD_1000_DIR))
+
+    active_datasets = {
+        "QoS (experiment-1)": qos_ds,
+        "PF Baseline (baseline-pf)": pf_ds,
+        "Low eMBB Load (100 pps)": load_100_ds,
+        "High eMBB Load (1000 pps)": load_1000_ds,
+    }
+    active_ds = active_datasets[selected_exp]
 
     if nav_page == "Overview":
         _render_overview(active_ds, theme)

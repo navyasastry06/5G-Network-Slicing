@@ -193,15 +193,16 @@ class EventProcessorTests(unittest.TestCase):
             self.assertIn("AGGREGATE_EVENT_COUNT_MISMATCH", {w.code for w in ds.warnings})
 
     def test_graceful_degradation_when_event_files_missing(self) -> None:
-        qos = load_experiment_dataset(ROOT / "results/experiment-1", "qos", "QoS")
-        self.assertEqual(qos.time_bounds_ns, (0, 0))
-        self.assertEqual(clamp_seek_ns(qos, 500), 0)
-        seek_res = seek_packets_at_time(qos, 500)
-        self.assertEqual(seek_res["active_packets"], [])
-        self.assertTrue(slice_timeline_window(qos, 0, 100).empty)
-        payload = build_replay_payload(qos)
-        self.assertEqual(payload["packets"], [])
-        self.assertFalse(payload["availability"]["packet_events"])
+        with tempfile.TemporaryDirectory() as tmp:
+            qos = load_experiment_dataset(Path(tmp), "qos", "QoS")
+            self.assertEqual(qos.time_bounds_ns, (0, 0))
+            self.assertEqual(clamp_seek_ns(qos, 500), 0)
+            seek_res = seek_packets_at_time(qos, 500)
+            self.assertEqual(seek_res["active_packets"], [])
+            self.assertTrue(slice_timeline_window(qos, 0, 100).empty)
+            payload = build_replay_payload(qos)
+            self.assertEqual(payload["packets"], [])
+            self.assertFalse(payload["availability"]["packet_events"])
 
 
 if __name__ == "__main__":
