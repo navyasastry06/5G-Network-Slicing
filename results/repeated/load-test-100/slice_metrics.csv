@@ -1,0 +1,4 @@
+slice,source_port,destination_port,throughput_mbps,delay_ms,jitter_ms,tx_packets,rx_packets,packet_loss_percent
+eMBB,49153,1234,2.4224,4.40119,0.0869047,60,60,0
+mMTC,49154,1235,0.01248,3.80238,0.559523,6,6,0
+URLLC,49155,1236,0.2264,3.31547,0.072619,60,60,0
