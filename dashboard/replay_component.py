@@ -38,6 +38,7 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
     padding: 0;
     background: transparent;
     color: {theme.text};
+    color-scheme: {theme.name};
   }}
   .replay-root {{
     background: {theme.card};
@@ -361,11 +362,11 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
 
     <div class="sub-panel">
       <div class="sub-title">
-        <span>Packet Inspection</span>
+        <span id="inspectTitle">Packet Inspection</span>
         <span id="inspectHint" style="font-size:11px;font-weight:400;color:{theme.text_secondary};">Click a packet marker or log row</span>
       </div>
       <div id="inspectorBody" style="font-size:12px;color:{theme.text_secondary};">
-        No packet selected.
+        No packet or event selected.
       </div>
     </div>
   </div>
@@ -386,6 +387,7 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
   const eventFilter = document.getElementById("eventFilter");
   const packetLayer = document.getElementById("packetLayer");
   const eventLog = document.getElementById("eventLog");
+  const inspectTitle = document.getElementById("inspectTitle");
   const inspectorBody = document.getElementById("inspectorBody");
   const activeCounters = document.getElementById("activeCounters");
   const logCountLabel = document.getElementById("logCountLabel");
@@ -410,6 +412,7 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
     playing: false,
     speed: 1,
     selectedKey: null,
+    selectedEventIdx: null,
     slices: new Set(["eMBB", "URLLC", "mMTC"]),
     eventType: "ALL",
   }};
@@ -424,6 +427,7 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
       if (typeof parsed.speed === "number") state.speed = parsed.speed;
       if (typeof parsed.playing === "boolean") state.playing = parsed.playing;
       if (parsed.selectedKey) state.selectedKey = parsed.selectedKey;
+      if (typeof parsed.selectedEventIdx === "number") state.selectedEventIdx = parsed.selectedEventIdx;
       if (Array.isArray(parsed.slices)) state.slices = new Set(parsed.slices);
       if (parsed.eventType) state.eventType = parsed.eventType;
     }}
@@ -436,6 +440,7 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
         playing: state.playing,
         speed: state.speed,
         selectedKey: state.selectedKey,
+        selectedEventIdx: state.selectedEventIdx,
         slices: Array.from(state.slices),
         eventType: state.eventType,
       }}));
@@ -498,35 +503,89 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
     return 4.8;
   }}
 
+  function esc(val) {{
+    return String(val ?? "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }}
+
   function renderInspector(pkt) {{
+    inspectTitle.textContent = "Packet Inspection";
     if (!pkt) {{
-      inspectorBody.innerHTML = '<span style="color:' + THEME.textSec + '">No packet selected.</span>';
+      inspectorBody.innerHTML = '<span style="color:' + THEME.textSec + '">No packet or event selected.</span>';
       return;
     }}
     const stageEntries = Object.entries(pkt.stages || {{}}).map(([name, val]) => {{
       const cls = val === "PRESENT" || val === "RECEIVED"
         ? "stage-present"
         : (val === "NOT_CORRELATED_PER_PACKET" ? "stage-partial" : "stage-missing");
-      return `<span class="stage-pill ${{cls}}">${{name}}: ${{val}}</span>`;
+      return `<span class="stage-pill ${{cls}}">${{esc(name)}}: ${{esc(val)}}</span>`;
     }}).join("");
 
     const evHtml = (pkt.events || []).map(ev => {{
-      return `<div>${{ev.t_ms.toFixed(3)}} ms &nbsp; <strong>${{ev.type}}</strong> &nbsp; [${{ev.layer}}] &nbsp; ${{ev.status || ""}}</div>`;
+      return `<div>${{ev.t_ms.toFixed(3)}} ms &nbsp; <strong>${{esc(ev.type)}}</strong> &nbsp; [${{esc(ev.layer)}}] &nbsp; ${{esc(ev.status || "")}}</div>`;
     }}).join("");
+
+    const srcNode = pkt.src != null ? `Node ${{pkt.src}}` : "—";
+    const dstNode = pkt.dst != null ? `Node ${{pkt.dst}}` : "—";
+    const endLabel = pkt.outcome === "DROPPED"
+      ? (pkt.drop_ns != null ? `Drop: ${{fmtMs(pkt.drop_ns)}}` : "Drop: —")
+      : (pkt.rx_ns != null ? `RX: ${{fmtMs(pkt.rx_ns)}}` : "RX: Not captured");
 
     inspectorBody.innerHTML = `
       <div class="kv-grid">
-        <div><div class="kv-label">Slice / Flow</div><div class="kv-val">${{pkt.slice || "-"}} (Flow ${{pkt.flow_id ?? "-"}})</div></div>
-        <div><div class="kv-label">Packet ID / Seq</div><div class="kv-val">${{pkt.packet_id ?? "Not captured"}} / seq ${{pkt.seq_num ?? "-"}}</div></div>
-        <div><div class="kv-label">Size / Ports</div><div class="kv-val">${{pkt.size ?? "-"}} B (${{pkt.src_port ?? "?"}} &rarr; ${{pkt.dst_port ?? "?"}})</div></div>
-        <div><div class="kv-label">Outcome / RNTI</div><div class="kv-val">${{pkt.outcome}} (RNTI ${{pkt.rnti ?? "-"}})</div></div>
+        <div><div class="kv-label">Slice / Flow</div><div class="kv-val">${{esc(pkt.slice || "-")}} (Flow ${{esc(pkt.flow_id ?? "-")}})</div></div>
+        <div><div class="kv-label">Packet ID / Seq</div><div class="kv-val">${{esc(pkt.packet_id ?? "Not captured")}} / seq ${{esc(pkt.seq_num ?? "-")}}</div></div>
+        <div><div class="kv-label">Source &rarr; Destination</div><div class="kv-val">${{esc(srcNode)}} &rarr; ${{esc(dstNode)}}</div></div>
+        <div><div class="kv-label">Size / Ports</div><div class="kv-val">${{esc(pkt.size ?? "-")}} B (${{esc(pkt.src_port ?? "?")}} &rarr; ${{esc(pkt.dst_port ?? "?")}})</div></div>
+        <div><div class="kv-label">Outcome / RNTI</div><div class="kv-val">${{esc(pkt.outcome)}} (RNTI ${{esc(pkt.rnti ?? "-")}})</div></div>
         <div><div class="kv-label">Measured E2E Delay</div><div class="kv-val">${{pkt.delay_ms != null ? pkt.delay_ms.toFixed(3) + " ms" : "Not captured"}}</div></div>
+        <div><div class="kv-label">Timestamps</div><div class="kv-val">${{pkt.gen_ns != null ? "Gen: " + fmtMs(pkt.gen_ns) : "Gen: —"}} | ${{esc(endLabel)}}</div></div>
         <div><div class="kv-label">Queue / TX Time</div><div class="kv-val">${{pkt.queue_ms != null ? pkt.queue_ms.toFixed(3) + " ms" : "Not correlated"}} / ${{pkt.tx_ms != null ? pkt.tx_ms.toFixed(3) + " ms" : "-"}}</div></div>
-        <div style="grid-column:span 2"><div class="kv-label">Correlation Confidence</div><div class="kv-val">${{pkt.confidence || "-"}}</div></div>
+        <div style="grid-column:span 2"><div class="kv-label">Correlation Confidence</div><div class="kv-val">${{esc(pkt.confidence || "-")}}</div></div>
       </div>
       <div class="stage-strip">${{stageEntries}}</div>
       <div style="font-size:11.5px;font-family:ui-monospace,monospace;max-height:110px;overflow-y:auto;border-top:1px solid ${{THEME.border}};padding-top:6px;">
         ${{evHtml}}
+      </div>
+    `;
+  }}
+
+  function renderEventInspector(ev) {{
+    inspectTitle.textContent = "Event Inspection";
+    if (!ev) {{
+      inspectorBody.innerHTML = '<span style="color:' + THEME.textSec + '">No event selected.</span>';
+      return;
+    }}
+    const isTb = ev.stream === "scheduler" || ev.type === "PHY_RX" || ev.type === "PHY_ERROR";
+    const sizeLabel = isTb ? "Transport-Block Bytes" : "Packet / PDU Size";
+    const sliceVal = ev.slice
+      ? `${{ev.slice}}${{ev.flow_id ? " (Flow " + ev.flow_id + ")" : ""}}`
+      : "Not identifiable (shared/cell-level)";
+    const rntiVal = ev.rnti !== "" && ev.rnti != null ? ev.rnti : "Not recorded";
+    const lcidVal = ev.lcid !== "" && ev.lcid != null ? ev.lcid : "Not recorded";
+    const sizeVal = ev.size !== "" && ev.size != null ? `${{ev.size}} B` : "Not recorded";
+    const statusVal = ev.status !== "" && ev.status != null ? ev.status : "Not recorded";
+    const slColor = THEME.slices[ev.slice] || THEME.text;
+
+    inspectorBody.innerHTML = `
+      <div class="kv-grid">
+        <div><div class="kv-label">Timestamp</div><div class="kv-val">${{ev.t_ms.toFixed(3)}} ms <span style="font-weight:400;color:${{THEME.textSec}};">(${{esc(ev.t_ns)}} ns)</span></div></div>
+        <div><div class="kv-label">Event Type / Layer</div><div class="kv-val">${{esc(ev.type)}} [${{esc(ev.layer || "-")}}]</div></div>
+        <div><div class="kv-label">Slice / Flow</div><div class="kv-val" style="color:${{slColor}}">${{esc(sliceVal)}}</div></div>
+        <div><div class="kv-label">Stream</div><div class="kv-val">${{esc(ev.stream || "-")}}</div></div>
+        <div><div class="kv-label">RNTI / LCID</div><div class="kv-val">${{esc(rntiVal)}} / ${{esc(lcidVal)}}</div></div>
+        <div><div class="kv-label">${{esc(sizeLabel)}}</div><div class="kv-val">${{esc(sizeVal)}}</div></div>
+        <div style="grid-column:span 2"><div class="kv-label">Status / Outcome</div><div class="kv-val" style="font-family:ui-monospace,monospace;font-size:11.5px;word-break:break-word;">${{esc(statusVal)}}</div></div>
+      </div>
+      <div class="stage-strip">
+        <span class="stage-pill stage-partial">UNCORRELATED_EVENT</span>
+        <span class="stage-pill">${{esc(ev.layer || "LAYER")}}</span>
+      </div>
+      <div style="font-size:11.5px;color:${{THEME.textSec}};border-top:1px solid ${{THEME.border}};padding-top:6px;line-height:1.45;">
+        Per-packet correlation is not exposed for this trace event in 5G-LENA. Showing the actual recorded event fields without inventing a packet lifecycle.
       </div>
     `;
   }}
@@ -592,6 +651,7 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
       c.style.cursor = "pointer";
       c.addEventListener("click", () => {{
         state.selectedKey = pkt.key;
+        state.selectedEventIdx = null;
         state.playing = false;
         saveState();
         renderInspector(pkt);
@@ -636,7 +696,7 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
     // Synchronized event log: latest 45 matching events up to tNs
     const tl = DATA.timeline || [];
     const upto = upperBoundEvents(tl, tNs);
-    const logSig = `${{upto}}|${{state.selectedKey || ""}}|${{state.eventType}}|${{Array.from(state.slices).join(",")}}`;
+    const logSig = `${{upto}}|${{state.selectedKey || ""}}|${{state.selectedEventIdx ?? ""}}|${{state.eventType}}|${{Array.from(state.slices).join(",")}}`;
     if (window.__lastLogSig !== logSig) {{
       window.__lastLogSig = logSig;
       const matched = [];
@@ -646,31 +706,38 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
         if (state.eventType === "SCHEDULER" && ev.stream !== "scheduler") continue;
         else if (state.eventType === "RADIO" && ev.stream !== "radio") continue;
         else if (!["ALL", "SCHEDULER", "RADIO"].includes(state.eventType) && ev.type !== state.eventType) continue;
-        matched.push(ev);
+        matched.push({{ idx: i, ev }});
       }}
       logCountLabel.textContent = `${{upto}} / ${{tl.length}} events`;
-      eventLog.innerHTML = matched.map(ev => {{
-        const selCls = ev.packet_key && ev.packet_key === state.selectedKey ? "selected" : "";
+      eventLog.innerHTML = matched.map(({{ idx, ev }}) => {{
+        const isSel = (ev.packet_key && ev.packet_key === state.selectedKey) || (state.selectedEventIdx === idx);
+        const selCls = isSel ? "selected" : "";
         const slColor = THEME.slices[ev.slice] || THEME.textSec;
-        return `<div class="log-row ${{selCls}}" data-pkey="${{ev.packet_key || ""}}">
+        return `<div class="log-row ${{selCls}}" data-pkey="${{esc(ev.packet_key || "")}}" data-tidx="${{idx}}">
           <span>${{ev.t_ms.toFixed(3)}}</span>
-          <strong>${{ev.type}}</strong>
-          <span style="color:${{slColor}}">${{ev.slice || "-"}}</span>
-          <span>${{ev.layer}}</span>
-          <span style="color:${{THEME.textSec}};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{ev.status || ""}}</span>
+          <strong>${{esc(ev.type)}}</strong>
+          <span style="color:${{slColor}}">${{esc(ev.slice || "-")}}</span>
+          <span>${{esc(ev.layer)}}</span>
+          <span style="color:${{THEME.textSec}};overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${{esc(ev.status || "")}}</span>
         </div>`;
       }}).join("");
 
       eventLog.querySelectorAll(".log-row").forEach(row => {{
         row.addEventListener("click", () => {{
           const pkey = row.getAttribute("data-pkey");
+          const tidx = parseInt(row.getAttribute("data-tidx"), 10);
+          state.playing = false;
           if (pkey && packetByKey.has(pkey)) {{
             state.selectedKey = pkey;
-            state.playing = false;
-            saveState();
+            state.selectedEventIdx = null;
             renderInspector(packetByKey.get(pkey));
-            renderFrame();
+          }} else if (!Number.isNaN(tidx) && tl[tidx]) {{
+            state.selectedKey = null;
+            state.selectedEventIdx = tidx;
+            renderEventInspector(tl[tidx]);
           }}
+          saveState();
+          renderFrame();
         }});
       }});
     }}
@@ -731,6 +798,8 @@ def render_replay_html(payload: dict[str, Any], theme: ThemePalette) -> str:
 
   if (state.selectedKey && packetByKey.has(state.selectedKey)) {{
     renderInspector(packetByKey.get(state.selectedKey));
+  }} else if (state.selectedEventIdx != null && Array.isArray(DATA.timeline) && DATA.timeline[state.selectedEventIdx]) {{
+    renderEventInspector(DATA.timeline[state.selectedEventIdx]);
   }}
   renderFrame();
   requestAnimationFrame(tick);
